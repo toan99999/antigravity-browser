@@ -47,16 +47,17 @@ final class SettingsViewController: SettingsTableViewController {
     
     private var allowUpdate: Bool {
         let unsandboxed = getEntitlementValue("com.apple.private.security.no-sandbox")
-        return !unsandboxed || updatesSection.installedThroughTrollStore
+        return !unsandboxed || BrowserUpdates.shared.installedThroughTrollStore
     }
     
     var displayedSections: [Section] {
         var hiddenSections: Set<Section> = []
         let unsandboxed = getEntitlementValue("com.apple.private.security.no-sandbox")
         
-        if !BrowserUpdates.shared.hasUpdate {
-            hiddenSections.insert(.updates)
-        }
+        // Muse: Updates section removed entirely — the fork must never offer
+        // stock Reynard updates (the 0.21.0 prompt still appeared on
+        // 2026-11-11 despite fetchUpdates() being disabled).
+        hiddenSections.insert(.updates)
         
         if unsandboxed {
             hiddenSections.insert(.jit)
@@ -79,6 +80,7 @@ final class SettingsViewController: SettingsTableViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         observeJITMode()
+        observeAppUpdate()
         jitSection.refreshDisplayedState()
     }
     
@@ -194,7 +196,7 @@ final class SettingsViewController: SettingsTableViewController {
         switch displayedSections[section] {
         case .updates where !allowUpdate:
             return updatesSection.unsupportedUpdatesFooterView()
-        case .updates where updatesSection.installedThroughTrollStore:
+        case .updates where BrowserUpdates.shared.installedThroughTrollStore:
             return updatesSection.trollStoreFooterView()
         case .jit:
             return jitSection.footerView()
@@ -230,6 +232,19 @@ final class SettingsViewController: SettingsTableViewController {
     
     @objc private func syncJITModeBanner(_ notification: Notification) {
         jitSection.refreshDisplayedState()
+        tableView.reloadData()
+    }
+    
+    private func observeAppUpdate() {
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appUpdateDidBecomeAvailable),
+            name: .appUpdateAvailable,
+            object: nil
+        )
+    }
+    
+    @objc private func appUpdateDidBecomeAvailable() {
         tableView.reloadData()
     }
     
