@@ -149,7 +149,6 @@ public class GeckoSession {
         set { mediaSessionHandler.setDelegate(newValue) }
     }
     public lazy var mediaSession = MediaSession(session: self)
-    private lazy var autofillHandler = GeckoAutofillHandler(session: self)
     
     public func notifyScreenOrientationChanged(to orientation: UIInterfaceOrientation) {
         window?.updateScreenOrientation(orientation.rawValue)
@@ -170,7 +169,6 @@ public class GeckoSession {
         printHandler,
         selectionActionHandler,
         mediaSessionHandler,
-        autofillHandler,
     ]
     
     // MARK: - Lifecycle
@@ -242,16 +240,34 @@ public class GeckoSession {
             ],
             isPrivateMode
         )
-        guard let engineView = window?.view() else {
-            fatalError("GeckoView window has no view")
-        }
-        autofillHandler.attach(to: engineView)
     }
     
     public func isOpen() -> Bool { window != nil }
     
     public var engineView: UIView? {
         return window?.view()
+    }
+    
+    public func snapshot(scale: CGFloat, completion: @escaping (UIImage?) -> Void) {
+        guard let window else {
+            completion(nil)
+            return
+        }
+        
+        window.snapshot(withScale: scale, completion: completion)
+    }
+    
+    public func pauseComposition() {
+        window?.pauseComposition()
+    }
+    
+    public func resumeComposition(completion: @escaping () -> Void) {
+        guard let window else {
+            completion()
+            return
+        }
+        
+        window.resumeComposition(completion: completion)
     }
     
     public func close() {
@@ -272,10 +288,6 @@ public class GeckoSession {
             return
         }
         
-        if let engineView = window.view() {
-            autofillHandler.detach(from: engineView)
-        }
-        autofillHandler.close()
         window.close()
         self.window = nil
         id = nil
@@ -330,6 +342,13 @@ public class GeckoSession {
         dispatcher.dispatch(type: "GeckoView:PurgeHistory")
     }
     
+    public func adoptPreview(_ preview: GeckoSession) async throws {
+        _ = try await dispatcher.query(
+            type: "GeckoView:AdoptPreview",
+            message: ["previewSessionId": preview.id]
+        )
+    }
+    
     // MARK: - Full screen
     
     public func exitFullScreen() {
@@ -360,25 +379,6 @@ public class GeckoSession {
         return window?.reloadWithHttpsOnlyException(pageURI: error.pageURI) == true
     }
     
-    // MARK: - Image Loading
-    
-    @MainActor
-    public func fetchImageData(from url: URL) async throws -> Data {
-        guard isOpen() else {
-            throw GeckoHandlerError("Session is closed")
-        }
-        
-        let response = try await dispatcher.query(
-            type: "GeckoView:FetchImage",
-            message: ["url": url.absoluteString]
-        )
-        guard let base64 = response as? String,
-              let data = Data(base64Encoded: base64) else {
-            throw GeckoHandlerError("Invalid image response")
-        }
-        return data
-    }
-    
     // MARK: - Find in Page
     
     @MainActor
@@ -403,9 +403,9 @@ public class GeckoSession {
             throw GeckoHandlerError("Invalid find-in-page response")
         }
         return GeckoFindInPageResult(
-            found: PayloadValue.bool(payload["found"]) ?? false,
-            current: PayloadValue.int(payload["current"]) ?? 0,
-            total: PayloadValue.int(payload["total"]) ?? 0
+            found: PayloadValue.bool(payload["found"] ?? nil) ?? false,
+            current: PayloadValue.int(payload["current"] ?? nil) ?? 0,
+            total: PayloadValue.int(payload["total"] ?? nil) ?? 0
         )
     }
     
@@ -459,7 +459,7 @@ public class GeckoSession {
                 throw GeckoHandlerError("Invalid PDF document response")
             }
             
-            guard let sourceURL = PayloadValue.string(payload["url"]) else {
+            guard let sourceURL = PayloadValue.string(payload["url"] ?? nil) else {
                 throw GeckoHandlerError("PDF document source is unavailable")
             }
             
@@ -509,6 +509,15 @@ public class GeckoSession {
     
     public func setFocused(_ focused: Bool) {
         dispatcher.dispatch(type: "GeckoView:SetFocused", message: ["focused": focused])
+    }
+    
+    public func setPriorityHint(_ highPriority: Bool) {
+        dispatcher.dispatch(type: "GeckoView:SetPriorityHint", message: ["priorityHint": highPriority])
+    }
+    
+    public func containsFormData() async throws -> Bool {
+        let response = try await dispatcher.query(type: "GeckoView:ContainsFormData")
+        return PayloadValue.bool(response) == true
     }
     
     public func flushSessionState() {
@@ -605,15 +614,21 @@ public class GeckoSession {
         top: CGFloat,
         bottom: CGFloat,
         topInset: CGFloat,
+        scrollTopInset: CGFloat,
         bottomInset: CGFloat,
-        contentTranslationY: CGFloat
+        contentTranslationY: CGFloat,
+        anchor: GeckoDynamicToolbarAnchor,
+        isAnimating: Bool
     ) {
         window?.setContentOffsets(
             top,
             bottom: bottom,
             topInset: topInset,
+            scrollTopInset: scrollTopInset,
             bottomInset: bottomInset,
-            contentTranslationY: contentTranslationY
+            contentTranslationY: contentTranslationY,
+            anchor: anchor,
+            isAnimating: isAnimating
         )
     }
 }
