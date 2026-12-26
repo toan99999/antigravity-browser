@@ -1,8 +1,8 @@
 diff --git a/widget/uikit/moz.build b/widget/uikit/moz.build
-index 3f86e230427a..fd216e214f72 100644
+index 3f86e230427a..27110cc8acfc 100644
 --- a/widget/uikit/moz.build
 +++ b/widget/uikit/moz.build
-@@ -8,35 +8,61 @@ with Files("**"):
+@@ -8,36 +8,67 @@ with Files("**"):
  with Files("*TextInput*"):
      BUG_COMPONENT = ("Core", "DOM: UI Events & Focus Handling")
  
@@ -36,14 +36,16 @@ index 3f86e230427a..fd216e214f72 100644
 +    "CompositorWidgetParent.cpp",
      "EventDispatcher.mm",
 +    "ExternalResponseService.mm",
++    "GeckoDragDropSupport.mm",
 +    "GeckoEditableSupport.mm",
 +    "GeckoGamepadSupport.mm",
 +    "GeckoKeyboardSupport.mm",
 +    "GeckoPencilSupport.mm",
 +    "GeckoPointerSupport.mm",
-+    "GeckoTextDragSupport.mm",
 +    "GeckoTouchSupport.mm",
++    "GeckoVideoFullscreenSupport.mm",
 +    "GeckoViewPrintSupport.mm",
++    "GeckoViewStreamListener.mm",
      "GfxInfo.cpp",
      "IOSBridge.mm",
      "MediaKeysEventSourceFactory.cpp",
@@ -60,17 +62,29 @@ index 3f86e230427a..fd216e214f72 100644
      "nsWindow.mm",
      "ScreenHelperUIKit.mm",
      "TextInputHandler.mm",
++    "UIKitAlerts.mm",
 +    "UIKitCompositorWidget.cpp",
++    "UIKitContentController.mm",
      "UIKitUtils.mm",
++    "WebExecutorSupport.mm",
  ]
  
-@@ -55,6 +81,9 @@ XPCOM_MANIFESTS += [
+ include("/ipc/chromium/chromium-config.mozbuild")
+@@ -55,6 +86,10 @@ XPCOM_MANIFESTS += [
  ]
  
  OS_LIBS += [
++    "-framework AVKit",
 +    "-framework CoreGraphics",
 +    "-framework CoreHaptics",
 +    "-framework GameController",
      "-framework UIKit",
  ]
  
+@@ -68,5 +103,6 @@ SOURCE_HEADERS += [
+     "nsWidgetFactory.h",
+     "ScreenHelperUIKit.h",
+     "TextInputHandler.h",
++    "UIKitAlerts.h",
+     "UIKitUtils.h",
+ ]
