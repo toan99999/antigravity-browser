@@ -21,6 +21,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
@@ -31,3 +32,6 @@ jobs:
       build_normal_ipa: ${{ github.event_name == 'schedule' || inputs.build_normal_ipa }}
       build_trollstore_tipa: ${{ github.event_name == 'schedule' || inputs.build_trollstore_tipa }}
       build_jailbroken_ipa: ${{ github.event_name == 'schedule' || inputs.build_jailbroken_ipa }}
+      strip_gecko_symbols: false
+      engine_source_repo: toan99999/chatgpt-browser
+      seed_mode: cold-only
