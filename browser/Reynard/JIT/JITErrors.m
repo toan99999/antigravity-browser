@@ -6,6 +6,7 @@
 //
 
 #import "JITErrors.h"
+#import "IdeviceFFI.h"
 
 NSErrorDomain const ErrorDomain = @"Reynard.JIT";
 NSString *const ErrorCategory = @"ErrorCategory";
@@ -32,8 +33,6 @@ NSString *ErrorDescription(ErrorCode code) {
             return @"Failed to connect remote server.";
         case DebugProxyConnectFailed:
             return @"Failed to connect debug proxy.";
-        case NoAckConfigureFailed:
-            return @"Failed to configure no-ack mode.";
         case AttachDebugProxyFailed:
             return @"Failed to attach debug proxy.";
         case SessionAllocationFailed:
@@ -42,14 +41,6 @@ NSString *ErrorDescription(ErrorCode code) {
             return @"Failed to create debug command.";
         case DebugCommandSendFailed:
             return @"Failed to send debug command.";
-        case UnexpectedRegisterWriteResponse:
-            return @"Unexpected register write response.";
-        case UnexpectedNoAckResponse:
-            return @"Unexpected no-ack response.";
-        case MemoryPrepareReadFailed:
-            return @"Failed to read source memory for prepare-region.";
-        case UnexpectedPrepareRegionResponse:
-            return @"Unexpected prepare-region response.";
         case DDIMountPathResolveFailed:
             return @"Unable to resolve the DDI directory path.";
         case DDIFileReadFailed:
@@ -64,8 +55,6 @@ NSString *ErrorDescription(ErrorCode code) {
             return @"UniqueChipID value is invalid.";
         case ModernDDIMountFailed:
             return @"Failed to mount Developer Disk Image.";
-        case EndpointConnectivityLost:
-            return @"Lost TCP connectivity to the JIT debug endpoint.";
         case TunnelCreateFailed:
             return @"Failed to create RPPairing tunnel.";
         case TSPtraceHelperMissing:
@@ -74,6 +63,12 @@ NSString *ErrorDescription(ErrorCode code) {
             return @"ptrace_jit failed to attach to the child process.";
         case TSPtraceHelperTerminated:
             return @"ptrace_jit terminated before it could attach to the child process.";
+        case LocalPortConnectFailed:
+            return @"Failed to connect to the device over its local address.";
+        case LockdownServiceStartFailed:
+            return @"Failed to start service through lockdownd.";
+        case LockdownTunnelCreateFailed:
+            return @"Failed to create lockdown tunnel.";
     }
     
     return @"Unknown error.";
@@ -91,19 +86,20 @@ ErrorGroup ErrorGroupForCode(ErrorCode code) {
         case DDIMountPathResolveFailed:
         case DDIFileReadFailed:
         case ImageMounterConnectFailed:
-        case EndpointConnectivityLost:
             return ErrorGroupSharedSetup;
         case LockdowndConnectFailed:
         case ProcessControlCreateFailed:
         case RemoteServerConnectFailed:
         case DebugProxyConnectFailed:
-        case NoAckConfigureFailed:
         case AttachDebugProxyFailed:
         case SessionAllocationFailed:
         case UniqueChipIDReadFailed:
         case UniqueChipIDInvalid:
         case ModernDDIMountFailed:
         case TunnelCreateFailed:
+        case LocalPortConnectFailed:
+        case LockdownServiceStartFailed:
+        case LockdownTunnelCreateFailed:
             return ErrorGroupModernPath;
         case TSPtraceHelperMissing:
         case TSPtraceHelperAttachFailed:
@@ -111,10 +107,6 @@ ErrorGroup ErrorGroupForCode(ErrorCode code) {
             return ErrorGroupTrollStore;
         case DebugCommandCreateFailed:
         case DebugCommandSendFailed:
-        case UnexpectedRegisterWriteResponse:
-        case UnexpectedNoAckResponse:
-        case MemoryPrepareReadFailed:
-        case UnexpectedPrepareRegionResponse:
         case DDIMountStateQueryFailed:
             return ErrorGroupProtocol;
     }
@@ -123,10 +115,17 @@ ErrorGroup ErrorGroupForCode(ErrorCode code) {
 }
 
 NSError *MakeError(ErrorCode code) {
+    return MakeFFIError(code, NULL);
+}
+
+NSError *MakeFFIError(ErrorCode code, IdeviceFfiError *ffiError) {
+    NSString *description = ErrorDescription(code);
+    if (ffiError && ffiError->message) description = [NSString stringWithFormat:@"%@ (%s)", description, ffiError->message];
+    
     return [NSError errorWithDomain:ErrorDomain
                                code:code
                            userInfo:@{
-        NSLocalizedDescriptionKey: ErrorDescription(code),
+        NSLocalizedDescriptionKey: description,
         ErrorCategory: @(ErrorGroupForCode(code)),
     }];
 }
