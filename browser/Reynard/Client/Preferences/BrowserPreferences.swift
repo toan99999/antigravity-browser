@@ -50,8 +50,6 @@ final class BrowserPreferences {
             // JIT
             key("JITSettings", "isJITEnabled"): false,
             
-            // Experimental
-            
             // Compatibility
             key("CompatibilitySettings", "androidUserAgentDomains"): [],
             key("CompatibilitySettings", "useAndroidUserAgent"): true,
@@ -64,6 +62,7 @@ final class BrowserPreferences {
             // Developer
             key("DeveloperSettings", "remoteDebuggingEnabled"): false,
             key("DeveloperSettings", "remoteDebuggingPort"): 6000,
+            key("DeveloperSettings", "jitWithLoopbackVPNEnabled"): false,
             
             // Browsing
             key("BrowsingSettings", "requestDesktopWebsite"): UIDevice.current.userInterfaceIdiom == .pad,
@@ -121,6 +120,7 @@ final class BrowserPreferences {
             key("SitePermissionSettings", "defaultCameraPermission"): SitePermissionAction.askToAllow.rawValue,
             key("SitePermissionSettings", "defaultMicrophonePermission"): SitePermissionAction.askToAllow.rawValue,
             key("SitePermissionSettings", "defaultLocationPermission"): SitePermissionAction.askToAllow.rawValue,
+            key("SitePermissionSettings", "defaultNotificationPermission"): SitePermissionAction.askToAllow.rawValue,
             key("SitePermissionSettings", "defaultPersistentStoragePermission"): SitePermissionAction.askToAllow.rawValue,
             key("SitePermissionSettings", "defaultCrossOriginStorageAccessPermission"): SitePermissionAction.askToAllow.rawValue,
             key("SitePermissionSettings", "defaultLocalDeviceAccessPermission"): SitePermissionAction.askToAllow.rawValue,
@@ -160,7 +160,37 @@ final class BrowserPreferences {
             key("TrackingProtection", "globalPrivacyControlEnabled"): false,
         ])
     }
-    
+
+    // MARK: - App Parity Migration (Phase 1A)
+
+    /// One-time, idempotent migration of startup-related preferences for
+    /// single-purpose mode (GPT round 4, Q2). Runs once, before the first
+    /// `createInitialTab`, from `main.swift`.
+    ///
+    /// Migrates only the three preferences that change startup behaviour:
+    /// opening screen → `.lastTab`, new-tab display → `.customURL`, custom
+    /// new-tab URL → the app origin. Everything else is left untouched:
+    /// no cookies/storage/session reset, no mic/camera, Tracking Protection,
+    /// DNS or HTTPS-only change. Calling it again is a no-op.
+    static func migrateAppParityPreferencesIfNeeded() {
+        guard AppProfile.isSinglePurpose else { return }
+
+        let versionKey = shared.key("AppParity", "migrationVersion")
+        guard UserDefaults.standard.integer(forKey: versionKey) < 1 else { return }
+
+        if HomepageSettings.openingScreen != .lastTab {
+            HomepageSettings.openingScreen = .lastTab
+        }
+        if NewTabSettings.newTabDisplayOption != .customURL {
+            NewTabSettings.newTabDisplayOption = .customURL
+        }
+        if NewTabSettings.customNewTabURL != AppProfile.startURL {
+            NewTabSettings.customNewTabURL = AppProfile.startURL
+        }
+
+        UserDefaults.standard.set(1, forKey: versionKey)
+    }
+
     func bool(forSetting setting: String, key name: String) -> Bool {
         UserDefaults.standard.bool(forKey: key(setting, name))
     }
@@ -752,6 +782,23 @@ final class BrowserPreferences {
             }
         }
         
+        static var wallpaperUsesLightForeground: Bool? {
+            get {
+                switch prefs.integer(forSetting: "HomepageSettings", key: "wallpaperForeground") {
+                case 1:
+                    return true
+                case 2:
+                    return false
+                default:
+                    return nil
+                }
+            }
+            set {
+                let rawValue = newValue.map { $0 ? 1 : 2 } ?? 0
+                prefs.set(rawValue, forSetting: "HomepageSettings", key: "wallpaperForeground")
+            }
+        }
+        
         static var donationRecommendationShowTime: Date {
             get {
                 return Date(timeIntervalSince1970: prefs.double(forSetting: "HomepageSettings", key: "donationRecommendationShowTime"))
@@ -826,6 +873,20 @@ final class BrowserPreferences {
             }
             set {
                 prefs.set(newValue.rawValue, forSetting: "SitePermissionSettings", key: "defaultLocationPermission")
+            }
+        }
+        
+        static var defaultNotificationPermission: SitePermissionAction {
+            get {
+                let rawValue = prefs.string(forSetting: "SitePermissionSettings", key: "defaultNotificationPermission")
+                guard let rawValue,
+                      let action = SitePermissionAction(rawValue: rawValue) else {
+                    return .askToAllow
+                }
+                return action
+            }
+            set {
+                prefs.set(newValue.rawValue, forSetting: "SitePermissionSettings", key: "defaultNotificationPermission")
             }
         }
         
@@ -990,6 +1051,15 @@ final class BrowserPreferences {
                 prefs.set(newValue, forSetting: "DeveloperSettings", key: "remoteDebuggingPort")
             }
         }
+        
+        static var jitWithLoopbackVPNEnabled: Bool {
+            get {
+                return prefs.bool(forSetting: "DeveloperSettings", key: "jitWithLoopbackVPNEnabled")
+            }
+            set {
+                prefs.set(newValue, forSetting: "DeveloperSettings", key: "jitWithLoopbackVPNEnabled")
+            }
+        }
     }
     
     // MARK: - Appearance
@@ -1075,6 +1145,34 @@ final class BrowserPreferences {
             }
         }
         
+        static var bottomToolbarItems: [ToolbarItem] {
+            get {
+                guard let data = prefs.data(forSetting: "AppearanceSettings", key: "bottomToolbarItems"),
+                      let items = try? JSONDecoder().decode([ToolbarItem].self, from: data) else {
+                    return ToolbarPlacement.bottomToolbar.defaultItems
+                }
+                return items
+            }
+            set {
+                prefs.set(try? JSONEncoder().encode(newValue), forSetting: "AppearanceSettings", key: "bottomToolbarItems")
+                NotificationCenter.default.post(name: .toolbarItemsDidChange, object: nil)
+            }
+        }
+        
+        static var topToolbarItems: [ToolbarItem] {
+            get {
+                guard let data = prefs.data(forSetting: "AppearanceSettings", key: "topToolbarItems"),
+                      let items = try? JSONDecoder().decode([ToolbarItem].self, from: data) else {
+                    return ToolbarPlacement.topToolbar.defaultItems
+                }
+                return items
+            }
+            set {
+                prefs.set(try? JSONEncoder().encode(newValue), forSetting: "AppearanceSettings", key: "topToolbarItems")
+                NotificationCenter.default.post(name: .toolbarItemsDidChange, object: nil)
+            }
+        }
+        
     }
     
     // MARK: - JIT
@@ -1093,6 +1191,9 @@ final class BrowserPreferences {
             }
             set {
                 prefs.set(hasPairingFile && newValue, forSetting: "JITSettings", key: "isJITEnabled")
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: .homepageSettingsDidChange, object: nil)
+                }
             }
         }
     }
