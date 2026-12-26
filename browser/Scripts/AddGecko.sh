@@ -37,43 +37,13 @@ mkdir -p "${GECKOVIEW_FW_FRAMEWORKS}"
 cp -fL "${GECKO_DIST_BIN}/"*.dylib "${FRAMEWORKS_DIR}/"
 cp -fL "${GECKO_DIST_BIN}/XUL" "${FRAMEWORKS_DIR}/XUL"
 
-# B.5 — Strip local symbol (strip -x), MẶC ĐỊNH TẮT (STRIP_GECKO_SYMBOLS=0).
-# Vị trí: ngay sau cp -fL, TRƯỚC vòng lặp codesign (binary chỉ ký 1 lần).
-# CHỈ strip theo allowlist; vòng thử ĐẦU TIÊN chỉ có XUL. Mở rộng dần bằng
-# STRIP_GECKO_ALLOWLIST, ví dụ:
-#   STRIP_GECKO_ALLOWLIST="XUL libGLESv2.dylib libgkcodecs.dylib libmozavcodec.dylib libmozinference.dylib"
-# KHÔNG BAO GIỜ strip: libswift_Concurrency.dylib, Reynard (app Antigravity),
-# app extension, thư viện NSS. strip -x chỉ cắt local symbol trong LC_SYMTAB,
-# không chạm dynamic symbol (dlsym vẫn tra được) và không xóa entitlements
-# chưa ký — nhưng phía browser sạch không có nghĩa XUL nội bộ an toàn tuyệt đối.
-# TIÊU CHÍ NGHIỆM THU (GPT yêu cầu, đo trên bản thử trước khi bật mặc định):
-#   - Dung lượng: đo TIPA, XUL và symbol table TRƯỚC/SAU strip.
-#   - Metadata: bảo toàn dữ liệu Mach-O cần thiết (kiểm tra 1 lần).
-#   - Chữ ký: kiểm tra binary đã sửa + kết quả codesign sau strip.
-#   - TrollStore: cài mới VÀ cập nhật đều thành công.
-#   - JIT: duyệt web nặng bình thường (JIT hoạt động).
-#   - WebExtensions: không lỗi hồi quy.
-#   - Crash reporting: phân tích được bằng artifact tương ứng (gói debug B.1).
-# Chỉ bật mặc định sau khi người dùng chấp thuận đổi chính sách giữ symbol
-# ngày 13/11/2026. Kỳ vọng có điều kiện (chưa đo thực tế): giảm 8–11 MB TIPA.
+# QUY TẮC CỨNG Antigravity (26/12/2026): CẤM STRIP.
+# Bản 0.26.1 có strip đã gây thoát app sau ~15 giây trên máy thật;
+# bản không strip ổn định. Từ chối cứng nếu STRIP_GECKO_SYMBOLS != 0.
 STRIP_GECKO_SYMBOLS="${STRIP_GECKO_SYMBOLS:-0}"
-STRIP_GECKO_ALLOWLIST="${STRIP_GECKO_ALLOWLIST:-XUL}"
-if [ "${STRIP_GECKO_SYMBOLS}" = "1" ]; then
-	stripped=0
-	for strip_file in ${STRIP_GECKO_ALLOWLIST}; do
-		if [ -f "${FRAMEWORKS_DIR}/${strip_file}" ]; then
-			echo "AddGecko.sh: strip -x ${strip_file}"
-			xcrun strip -x "${FRAMEWORKS_DIR}/${strip_file}" || { echo "AddGecko.sh: ERROR: strip failed for ${strip_file}"; exit 1; }
-			stripped=$((stripped + 1))
-		else
-			echo "AddGecko.sh: ERROR: strip target missing: ${strip_file}"
-			exit 1
-		fi
-	done
-	if [ "${stripped}" = "0" ]; then
-		echo "AddGecko.sh: ERROR: STRIP_GECKO_SYMBOLS=1 but nothing was stripped"
-		exit 1
-	fi
+if [ "${STRIP_GECKO_SYMBOLS}" != "0" ]; then
+	echo "AddGecko.sh: ERROR: STRIP_GECKO_SYMBOLS=${STRIP_GECKO_SYMBOLS} bị chặn cứng trên Antigravity (strip gây thoát app sau ~15s ở bản 0.26.1)." >&2
+	exit 1
 fi
 
 for file in "${FRAMEWORKS_DIR}/XUL" "${FRAMEWORKS_DIR}/"*.dylib; do
@@ -109,7 +79,9 @@ fi
 # chỉ là text/tên, file binary không chạy được trên iOS jailed.
 # GIỮ plugin-container (có tham chiếu tên tiến trình con, chưa chứng minh xong).
 # shellcheck disable=SC2086
-rsync -pvtrlL --delete --delete-excluded --exclude "XUL" --exclude "*.dylib" --exclude "Test*" --exclude "test_*" --exclude "*_unittest" --exclude "certutil" --exclude "pk12util" --exclude "pingsender" --exclude "xpcshell" --exclude ".lldbinit" --exclude "*.gtest" --exclude "gmp-fake*" --exclude ".mkdir.done" ${OMNI_RSYNC_EXCLUDES} "${GECKO_DIST_BIN}/" "${GECKOVIEW_FW_FRAMEWORKS}"
+# Loại .purgecaches: nếu lọt vào bundle read-only trên iOS, Gecko sẽ xóa
+# startupCache/ScriptPreloader ở MỌI lần mở app. Bỏ -v để giảm log xcodebuild.
+rsync -ptrlL --delete --delete-excluded --exclude ".purgecaches" --exclude "XUL" --exclude "*.dylib" --exclude "Test*" --exclude "test_*" --exclude "*_unittest" --exclude "certutil" --exclude "pk12util" --exclude "pingsender" --exclude "xpcshell" --exclude ".lldbinit" --exclude "*.gtest" --exclude "gmp-fake*" --exclude ".mkdir.done" ${OMNI_RSYNC_EXCLUDES} "${GECKO_DIST_BIN}/" "${GECKOVIEW_FW_FRAMEWORKS}"
 
 # B.6 — Chép omni.ja đã staging vào GeckoView.framework/Frameworks/ (nếu có).
 if [ "${OMNIJA_ENABLED}" = "1" ] && [ -f "${GECKO_DIST}/omni.ja" ]; then
