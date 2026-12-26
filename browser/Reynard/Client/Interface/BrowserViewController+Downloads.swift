@@ -14,11 +14,19 @@ extension BrowserViewController: DownloadsCoordinatorDelegate {
         && browserLayout.chromeMode == .pad
     }
     
+    var downloadsConfirmationWindow: UIWindow? {
+        return view.window
+    }
+    
     func downloadsCoordinator(_ coordinator: DownloadsCoordinator, didUpdate summary: DownloadStoreSummary) {
         browserChrome.updateDownload(summary)
     }
     
     func downloadsCoordinatorDidRequestLayoutRefresh(_ coordinator: DownloadsCoordinator) {
         updateBrowserLayout(animated: false)
+    }
+    
+    func downloadsCoordinatorDidFinishLastDownload(_ coordinator: DownloadsCoordinator) {
+        toolbarController.expandMinimizedToolbar()
     }
 }
