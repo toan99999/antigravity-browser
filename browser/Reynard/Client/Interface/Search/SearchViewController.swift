@@ -13,7 +13,7 @@ protocol SearchViewControllerDelegate: AnyObject {
     func searchViewControllerDidStartScrolling(_ controller: SearchViewController)
 }
 
-final class SearchViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+final class SearchViewController: UIViewController, UITableViewDelegate {
     private enum UX {
         static let limitedCompletionCountWithUserData = 4
         static let tableInset: CGFloat = 8
@@ -27,27 +27,19 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
         static let sectionHeaderFontSize: CGFloat = 15
     }
     
-    private enum SuggestionSection: Int, CaseIterable {
-        case primarySuggestion
-        case topDomainCompletions
-        case typedQuery
-        case completions
+    private nonisolated enum SuggestionSection: Hashable {
+        case bestMatch
+        case topDomains
+        case searchSuggestions
         case userDataResults
     }
     
-    private enum SuggestionRow {
+    private nonisolated enum SuggestionRow: Hashable {
         case bestMatch(UserDataSearchResult)
-        case topDomain(String)
+        case topDomain(String, query: String)
         case autocomplete(query: String)
-        case completion(String)
+        case completion(String, query: String)
         case userDataResult(UserDataSearchResult)
-    }
-    
-    private enum SuggestionIdentity: Equatable {
-        case userData(UserDataSearchResult)
-        case topDomain(String)
-        case autocomplete(String)
-        case completion(String)
     }
     
     weak var delegate: SearchViewControllerDelegate?
@@ -57,10 +49,10 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
     private var results = SearchResults.empty
     private var chromeMode: BrowserChromeMode = .phone
     private var lastReportedOverlayContentHeight: CGFloat = -1
-    private var selectedSuggestionIdentity: SuggestionIdentity?
+    private var selectedSuggestion: SuggestionRow?
     
     private let tableView: UITableView = {
-        let tableView = UITableView(frame: .zero, style: .insetGrouped)
+        let tableView = UITableView(frame: .zero, style: .grouped)
         tableView.translatesAutoresizingMaskIntoConstraints = false
         tableView.alwaysBounceVertical = true
         tableView.backgroundColor = .clear
@@ -74,13 +66,11 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
         return tableView
     }()
     
-    private lazy var bestMatchSpacerView: UIView = {
-        let view = UIView()
-        view.backgroundColor = .clear
-        return view
-    }()
-    
-    private lazy var userDataHeaderView = makeSectionHeaderView(title: NSLocalizedString("Bookmarks, History, and Tabs", comment: ""))
+    private lazy var dataSource = UITableViewDiffableDataSource<SuggestionSection, SuggestionRow>(
+        tableView: tableView
+    ) { [weak self] tableView, indexPath, row in
+        return self?.dequeueCell(for: row, at: indexPath)
+    }
     
     // MARK: - Lifecycle
     
@@ -109,16 +99,8 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
     
     // MARK: - Public API
     
-    func updateQuery(
-        _ query: String,
-        activeTabMode: TabMode?,
-        excludingTabID: UUID?
-    ) {
-        viewModel.updateQuery(
-            query,
-            activeTabMode: activeTabMode,
-            excludingTabID: excludingTabID
-        )
+    func updateQuery(_ query: String, openTabs: [UserDataSearch.OpenTab]) {
+        viewModel.updateQuery(query, openTabs: openTabs)
     }
     
     func clearSuggestions() {
@@ -136,179 +118,85 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
     }
     
     var hasSuggestions: Bool {
-        return !suggestionIndexPaths.isEmpty
+        return dataSource.snapshot().numberOfItems > 0
     }
     
     func moveSuggestionSelection(by offset: Int) {
-        let indexPaths = suggestionIndexPaths
-        guard !indexPaths.isEmpty,
+        let rows = dataSource.snapshot().itemIdentifiers
+        guard !rows.isEmpty,
               offset != 0 else {
             return
         }
         
-        let currentIndex = selectedSuggestionIndexPath.flatMap {
-            indexPaths.firstIndex(of: $0)
-        } ?? 0
-        let selectedIndex = (currentIndex + offset + indexPaths.count) % indexPaths.count
-        guard let row = suggestionRow(at: indexPaths[selectedIndex]) else {
+        let currentIndex = selectedSuggestion.flatMap { rows.firstIndex(of: $0) } ?? 0
+        let selectedIndex = (currentIndex + offset + rows.count) % rows.count
+        selectedSuggestion = rows[selectedIndex]
+        updateVisibleSuggestionHighlights()
+        
+        guard let indexPath = dataSource.indexPath(for: rows[selectedIndex]) else {
             return
         }
-        
-        selectedSuggestionIdentity = suggestionIdentity(for: row)
-        updateVisibleSuggestionHighlights()
-        scrollToSuggestionIfNeeded(at: indexPaths[selectedIndex], offset: offset)
+        scrollToSuggestionIfNeeded(at: indexPath, offset: offset)
     }
     
     @discardableResult
     func submitSelectedSuggestion() -> Bool {
-        guard let selectedSuggestionIndexPath,
-              let suggestionRow = suggestionRow(at: selectedSuggestionIndexPath) else {
+        guard let selectedSuggestion else {
             return false
         }
-        selectSuggestion(suggestionRow)
+        selectSuggestion(selectedSuggestion)
         return true
-    }
-    
-    // MARK: - UITableViewDataSource
-    
-    func numberOfSections(in tableView: UITableView) -> Int {
-        SuggestionSection.allCases.count
-    }
-    
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        guard let sectionKind = SuggestionSection(rawValue: section) else { return 0 }
-        switch sectionKind {
-        case .primarySuggestion:
-            return primarySuggestion == nil ? 0 : 1
-        case .topDomainCompletions:
-            return secondaryTopDomainCompletions.count
-        case .typedQuery:
-            return hasQuery ? 1 : 0
-        case .completions:
-            return visibleCompletions.count
-        case .userDataResults:
-            return results.userDataResults.count
-        }
-    }
-    
-    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        guard let suggestionRow = suggestionRow(at: indexPath) else {
-            return UITableViewCell(style: .default, reuseIdentifier: nil)
-        }
-        
-        switch suggestionRow {
-        case let .bestMatch(result):
-            let cell = tableView.dequeueReusableCell(
-                withIdentifier: UserDataSuggestionCell.reuseIdentifier,
-                for: indexPath
-            ) as! UserDataSuggestionCell
-            cell.apply(result: result, showsFavicon: true)
-            cell.setFilledBackgroundVisible(isSuggestionHighlighted(at: indexPath))
-            return cell
-        case let .topDomain(domain):
-            let cell = tableView.dequeueReusableCell(
-                withIdentifier: SearchSuggestionCell.reuseIdentifier,
-                for: indexPath
-            ) as! SearchSuggestionCell
-            cell.apply(text: domain, query: results.query)
-            cell.setIcon(UIImage(named: "reynard.globe"))
-            cell.setTrailingIconVisible(true)
-            cell.setTrailingIconDirection(upward: chromeMode != .phone)
-            cell.setFilledBackgroundVisible(isSuggestionHighlighted(at: indexPath))
-            return cell
-        case let .autocomplete(query):
-            let cell = tableView.dequeueReusableCell(
-                withIdentifier: SearchSuggestionCell.reuseIdentifier,
-                for: indexPath
-            ) as! SearchSuggestionCell
-            cell.apply(text: query, query: query)
-            cell.setIcon(UIImage(named: "reynard.magnifyingglass"))
-            cell.setTrailingIconVisible(false)
-            cell.setFilledBackgroundVisible(isSuggestionHighlighted(at: indexPath))
-            return cell
-        case let .completion(completion):
-            let cell = tableView.dequeueReusableCell(
-                withIdentifier: SearchSuggestionCell.reuseIdentifier,
-                for: indexPath
-            ) as! SearchSuggestionCell
-            cell.apply(text: completion, query: results.query)
-            cell.setIcon(UIImage(named: "reynard.magnifyingglass"))
-            cell.setTrailingIconVisible(true)
-            cell.setTrailingIconDirection(upward: chromeMode != .phone)
-            cell.setFilledBackgroundVisible(isSuggestionHighlighted(at: indexPath))
-            return cell
-        case let .userDataResult(result):
-            let cell = tableView.dequeueReusableCell(
-                withIdentifier: UserDataSuggestionCell.reuseIdentifier,
-                for: indexPath
-            ) as! UserDataSuggestionCell
-            cell.apply(result: result)
-            cell.setFilledBackgroundVisible(isSuggestionHighlighted(at: indexPath))
-            return cell
-        }
     }
     
     // MARK: - UITableViewDelegate
     
+    func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        (cell as? SuggestionCell)?.setFilledBackgroundVisible(isSuggestionHighlighted(at: indexPath))
+    }
+    
     func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
-        guard let sectionKind = SuggestionSection(rawValue: section) else {
+        guard let sectionKind = suggestionSection(at: section) else {
             return nil
         }
         
         switch sectionKind {
-        case .primarySuggestion:
-            return results.bestMatch == nil ? nil : bestMatchSpacerView
-        case .topDomainCompletions:
+        case .bestMatch:
+            return UIView()
+        case .topDomains:
             return nil
-        case .typedQuery:
-            return hasQuery ? makeSectionHeaderView(title: String(format: NSLocalizedString("%@ Suggestions", comment: "Search provider name"), viewModel.searchSuggestionProvider.name)) : nil
-        case .completions:
-            return nil
+        case .searchSuggestions:
+            return makeSectionHeaderView(title: String(format: NSLocalizedString("%@ Suggestions", comment: "Search provider name"), viewModel.searchSuggestionProvider.name))
         case .userDataResults:
-            return showsUserDataResults ? userDataHeaderView : nil
+            return makeSectionHeaderView(title: NSLocalizedString("Bookmarks, History, and Tabs", comment: ""))
         }
     }
     
     func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
-        guard let sectionKind = SuggestionSection(rawValue: section) else {
+        guard let sectionKind = suggestionSection(at: section) else {
             return .leastNormalMagnitude
         }
         
         switch sectionKind {
-        case .primarySuggestion:
-            return results.bestMatch == nil ? .leastNormalMagnitude : UX.bestMatchHeaderHeight
-        case .topDomainCompletions:
+        case .bestMatch:
+            return UX.bestMatchHeaderHeight
+        case .topDomains:
             return .leastNormalMagnitude
-        case .typedQuery:
-            return hasQuery ? UX.sectionHeaderHeight : .leastNormalMagnitude
-        case .completions:
-            return .leastNormalMagnitude
-        case .userDataResults:
-            return showsUserDataResults ? UX.sectionHeaderHeight : .leastNormalMagnitude
+        case .searchSuggestions, .userDataResults:
+            return UX.sectionHeaderHeight
         }
     }
     
     func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
-        guard let sectionKind = SuggestionSection(rawValue: section),
-              sectionKind == .primarySuggestion,
-              results.bestMatch != nil || visibleTopDomainCompletions.count == 1 else {
-            return nil
-        }
-        return UIView()
+        return isTopSection(section) ? UIView() : nil
     }
     
     func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat {
-        guard let sectionKind = SuggestionSection(rawValue: section),
-              sectionKind == .primarySuggestion,
-              results.bestMatch != nil || visibleTopDomainCompletions.count == 1 else {
-            return .leastNormalMagnitude
-        }
-        return UX.bestMatchHeaderHeight
+        return isTopSection(section) ? UX.bestMatchHeaderHeight : .leastNormalMagnitude
     }
     
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        guard let suggestionRow = suggestionRow(at: indexPath) else {
+        guard let suggestionRow = dataSource.itemIdentifier(for: indexPath) else {
             return
         }
         selectSuggestion(suggestionRow)
@@ -318,10 +206,10 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
         switch suggestionRow {
         case let .bestMatch(result), let .userDataResult(result):
             delegate?.searchViewController(self, didSelectSuggestion: result.url.absoluteString, result: result)
-        case let .topDomain(domain):
+        case let .topDomain(domain, _):
             delegate?.searchViewController(self, didSelectSuggestion: "https://\(domain)", result: nil)
-        case let .autocomplete(domain), let .completion(domain):
-            delegate?.searchViewController(self, didSelectSuggestion: domain, result: nil)
+        case let .autocomplete(suggestion), let .completion(suggestion, _):
+            delegate?.searchViewController(self, didSelectSuggestion: suggestion, result: nil)
         }
     }
     
@@ -338,19 +226,31 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
     }
     
     private func applyResults(_ newResults: SearchResults) {
-        let queryChanged = results.query != newResults.query
-        results = newResults
-        if queryChanged || selectedSuggestionIndexPath == nil {
-            self.selectedSuggestionIdentity = nil
+        if newResults.query != results.query {
+            selectedSuggestion = nil
         }
-        tableView.reloadData()
+        
+        let keepsDisplayedResults = newResults.isAwaitingUserData && results.hasQuery
+        guard !keepsDisplayedResults else {
+            updateVisibleSuggestionHighlights()
+            updateAutocomplete(for: newResults)
+            return
+        }
+        
+        results = newResults
+        applySnapshot()
+        updateAutocomplete(for: newResults)
+        reportOverlayContentHeightIfNeeded()
+    }
+    
+    private func updateAutocomplete(for results: SearchResults) {
+        let topDomain = results.bestMatch == nil ? results.topDomainCompletions.first : nil
         delegate?.searchViewController(
             self,
-            didUpdateAutocompleteFor: newResults.query,
-            result: hasQuery ? newResults.bestMatch : nil,
-            topDomain: hasQuery ? visibleTopDomainCompletions.first : nil
+            didUpdateAutocompleteFor: results.query,
+            result: results.hasQuery ? results.bestMatch : nil,
+            topDomain: results.hasQuery ? topDomain : nil
         )
-        reportOverlayContentHeightIfNeeded()
     }
     
     // MARK: - Configuration
@@ -360,7 +260,6 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
     }
     
     private func configureTableView() {
-        tableView.dataSource = self
         tableView.delegate = self
         tableView.estimatedRowHeight = UX.estimatedRowHeight
         tableView.contentInset = UIEdgeInsets(top: UX.tableInset, left: 0, bottom: UX.tableInset, right: 0)
@@ -405,36 +304,8 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
     
     // MARK: - Rows
     
-    private var hasQuery: Bool {
-        return !results.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-    
     private var showsUserDataResults: Bool {
-        return hasQuery && !results.userDataResults.isEmpty
-    }
-    
-    private var visibleTopDomainCompletions: [String] {
-        guard results.bestMatch == nil else {
-            return []
-        }
-        
-        return results.topDomainCompletions
-    }
-    
-    private var primarySuggestion: SuggestionRow? {
-        if let bestMatch = results.bestMatch {
-            return .bestMatch(bestMatch)
-        }
-        
-        guard let topDomain = visibleTopDomainCompletions.first else {
-            return nil
-        }
-        
-        return .topDomain(topDomain)
-    }
-    
-    private var secondaryTopDomainCompletions: [String] {
-        return Array(visibleTopDomainCompletions.dropFirst())
+        return results.hasQuery && !results.userDataResults.isEmpty
     }
     
     private var visibleCompletions: [String] {
@@ -445,52 +316,84 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
         return Array(results.completions.prefix(UX.limitedCompletionCountWithUserData))
     }
     
-    private var suggestionIndexPaths: [IndexPath] {
-        return SuggestionSection.allCases.flatMap { section in
-            let sectionIndex = section.rawValue
-            return (0..<tableView(tableView, numberOfRowsInSection: sectionIndex)).map {
-                IndexPath(row: $0, section: sectionIndex)
+    private func suggestionRows(in section: SuggestionSection) -> [SuggestionRow] {
+        switch section {
+        case .bestMatch:
+            guard results.hasQuery else {
+                return []
             }
+            
+            return results.bestMatch.map { [.bestMatch($0)] } ?? []
+        case .topDomains:
+            guard results.hasQuery, results.bestMatch == nil else {
+                return []
+            }
+            
+            return results.topDomainCompletions.map { .topDomain($0, query: results.query) }
+        case .searchSuggestions:
+            let completions = visibleCompletions.map { SuggestionRow.completion($0, query: results.query) }
+            guard results.hasQuery else {
+                return completions
+            }
+            
+            return [.autocomplete(query: results.query)] + completions
+        case .userDataResults:
+            guard showsUserDataResults else {
+                return []
+            }
+            
+            return results.userDataResults.map { .userDataResult($0) }
         }
     }
     
-    private var selectedSuggestionIndexPath: IndexPath? {
-        guard let selectedSuggestionIdentity else {
+    private func applySnapshot() {
+        var snapshot = NSDiffableDataSourceSnapshot<SuggestionSection, SuggestionRow>()
+        let sections: [SuggestionSection] = [.bestMatch, .topDomains, .searchSuggestions, .userDataResults]
+        for section in sections {
+            let rows = suggestionRows(in: section)
+            guard !rows.isEmpty else {
+                continue
+            }
+            
+            snapshot.appendSections([section])
+            snapshot.appendItems(rows, toSection: section)
+        }
+        
+        guard snapshot.itemIdentifiers != dataSource.snapshot().itemIdentifiers else {
+            return
+        }
+        
+        if let selectedSuggestion,
+           snapshot.indexOfItem(selectedSuggestion) == nil {
+            self.selectedSuggestion = nil
+        }
+        dataSource.apply(snapshot, animatingDifferences: false)
+        updateVisibleSuggestionHighlights()
+    }
+    
+    private func suggestionSection(at index: Int) -> SuggestionSection? {
+        let sections = dataSource.snapshot().sectionIdentifiers
+        guard sections.indices.contains(index) else {
             return nil
         }
-        return suggestionIndexPaths.first { indexPath in
-            suggestionRow(at: indexPath).map { suggestionIdentity(for: $0) } == selectedSuggestionIdentity
-        }
+        
+        return sections[index]
     }
     
-    private func suggestionIdentity(for row: SuggestionRow) -> SuggestionIdentity {
-        switch row {
-        case let .bestMatch(result), let .userDataResult(result):
-            return .userData(result)
-        case let .topDomain(domain):
-            return .topDomain(domain)
-        case let .autocomplete(query):
-            return .autocomplete(query)
-        case let .completion(completion):
-            return .completion(completion)
-        }
+    private func isTopSection(_ index: Int) -> Bool {
+        let section = suggestionSection(at: index)
+        return section == .bestMatch || section == .topDomains
     }
     
     private func isSuggestionHighlighted(at indexPath: IndexPath) -> Bool {
-        if let selectedSuggestionIndexPath {
-            return indexPath == selectedSuggestionIndexPath
-        }
-        return indexPath == suggestionIndexPaths.first
+        let highlightedSuggestion = selectedSuggestion ?? dataSource.snapshot().itemIdentifiers.first
+        return dataSource.itemIdentifier(for: indexPath) == highlightedSuggestion
     }
     
     private func updateVisibleSuggestionHighlights() {
         tableView.indexPathsForVisibleRows?.forEach { indexPath in
-            let isHighlighted = isSuggestionHighlighted(at: indexPath)
-            if let cell = tableView.cellForRow(at: indexPath) as? SearchSuggestionCell {
-                cell.setFilledBackgroundVisible(isHighlighted)
-            } else if let cell = tableView.cellForRow(at: indexPath) as? UserDataSuggestionCell {
-                cell.setFilledBackgroundVisible(isHighlighted)
-            }
+            let cell = tableView.cellForRow(at: indexPath) as? SuggestionCell
+            cell?.setFilledBackgroundVisible(isSuggestionHighlighted(at: indexPath))
         }
     }
     
@@ -507,42 +410,53 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
         )
     }
     
-    private func suggestionRow(at indexPath: IndexPath) -> SuggestionRow? {
-        guard let sectionKind = SuggestionSection(rawValue: indexPath.section) else {
-            return nil
-        }
-        
-        switch sectionKind {
-        case .primarySuggestion:
-            guard indexPath.row == 0, hasQuery else {
-                return nil
-            }
-            
-            return primarySuggestion
-        case .topDomainCompletions:
-            guard secondaryTopDomainCompletions.indices.contains(indexPath.row) else {
-                return nil
-            }
-            
-            return .topDomain(secondaryTopDomainCompletions[indexPath.row])
-        case .typedQuery:
-            guard indexPath.row == 0, hasQuery else {
-                return nil
-            }
-            
-            return .autocomplete(query: results.query)
-        case .completions:
-            guard visibleCompletions.indices.contains(indexPath.row) else {
-                return nil
-            }
-            
-            return .completion(visibleCompletions[indexPath.row])
-        case .userDataResults:
-            guard results.userDataResults.indices.contains(indexPath.row) else {
-                return nil
-            }
-            
-            return .userDataResult(results.userDataResults[indexPath.row])
+    // MARK: - Cells
+    
+    private func dequeueCell(for row: SuggestionRow, at indexPath: IndexPath) -> UITableViewCell {
+        switch row {
+        case let .bestMatch(result):
+            let cell = tableView.dequeueReusableCell(
+                withIdentifier: UserDataSuggestionCell.reuseIdentifier,
+                for: indexPath
+            ) as! UserDataSuggestionCell
+            cell.apply(result: result, showsFavicon: true)
+            return cell
+        case let .topDomain(domain, query):
+            let cell = tableView.dequeueReusableCell(
+                withIdentifier: SearchSuggestionCell.reuseIdentifier,
+                for: indexPath
+            ) as! SearchSuggestionCell
+            cell.apply(text: domain, query: query)
+            cell.setIcon(UIImage(named: "reynard.globe"))
+            cell.setTrailingIconVisible(true)
+            cell.setTrailingIconDirection(upward: chromeMode != .phone)
+            return cell
+        case let .autocomplete(query):
+            let cell = tableView.dequeueReusableCell(
+                withIdentifier: SearchSuggestionCell.reuseIdentifier,
+                for: indexPath
+            ) as! SearchSuggestionCell
+            cell.apply(text: query, query: query)
+            cell.setIcon(UIImage(named: "reynard.magnifyingglass"))
+            cell.setTrailingIconVisible(false)
+            return cell
+        case let .completion(completion, query):
+            let cell = tableView.dequeueReusableCell(
+                withIdentifier: SearchSuggestionCell.reuseIdentifier,
+                for: indexPath
+            ) as! SearchSuggestionCell
+            cell.apply(text: completion, query: query)
+            cell.setIcon(UIImage(named: "reynard.magnifyingglass"))
+            cell.setTrailingIconVisible(true)
+            cell.setTrailingIconDirection(upward: chromeMode != .phone)
+            return cell
+        case let .userDataResult(result):
+            let cell = tableView.dequeueReusableCell(
+                withIdentifier: UserDataSuggestionCell.reuseIdentifier,
+                for: indexPath
+            ) as! UserDataSuggestionCell
+            cell.apply(result: result)
+            return cell
         }
     }
     

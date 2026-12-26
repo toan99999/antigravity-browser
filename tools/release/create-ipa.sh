@@ -40,15 +40,19 @@ if [ -z "$APP_PATH" ]; then
 	exit 1
 fi
 
-# I absolutely hate Apple for this
-# Why is my bundle identifier just become unavailable for no reason?
-plutil -replace CFBundleIdentifier -string "ai.antigravity.browser" "$APP_PATH/Info.plist"
-plutil -replace CFBundleIdentifier -string "ai.antigravity.browser.Helper" "$APP_PATH/PlugIns/Reynard Helper.appex/Info.plist"
-plutil -replace CFBundleIdentifier -string "ai.antigravity.browser.OpenIn" "$APP_PATH/PlugIns/OpenIn.appex/Info.plist"
-
 rm -rf "$WORK_DIR" "$ROOT_DIR/dist/$OUTPUT_NAME"
 mkdir -p "$WORK_DIR/Payload"
 cp -R "$APP_PATH" "$WORK_DIR/Payload/"
+
+# B.4 — Sửa Bundle ID TRÊN BẢN COPY trong $WORK_DIR, SAU bước copy .app
+# (trước đây sửa thẳng $APP_PATH trong .xcarchive). Giữ .xcarchive gốc
+# nguyên vẹn để đóng gói lại nhiều biến thể từ 1 archive khi cần.
+COPIED_APP="$WORK_DIR/Payload/$(basename "$APP_PATH")"
+# I absolutely hate Apple for this
+# Why is my bundle identifier just become unavailable for no reason?
+plutil -replace CFBundleIdentifier -string "ai.antigravity.browser" "$COPIED_APP/Info.plist"
+plutil -replace CFBundleIdentifier -string "ai.antigravity.browser.Helper" "$COPIED_APP/PlugIns/Reynard Helper.appex/Info.plist"
+plutil -replace CFBundleIdentifier -string "ai.antigravity.browser.OpenIn" "$COPIED_APP/PlugIns/OpenIn.appex/Info.plist"
 
 cd "$WORK_DIR"
 
@@ -85,3 +89,18 @@ fi
 # Only the zip container changes — the signed app bundle inside is
 # untouched, so the code signature stays valid.
 zip -r -9 -D "../$OUTPUT_NAME" Payload -x "._*" -x ".DS_Store" -x "__MACOSX"
+
+# B.4 — Đóng gói riêng .dSYM của các target Xcode trong archive, TÁCH KHỎI
+# TIPA (không nhét vào Payload) và KHÔNG bắt buộc publish công khai:
+# file dist/Antigravity-dSYMs.zip để riêng, workflow chỉ upload khi cần đối chiếu
+# crash (build-release.yml hiện chỉ upload 3 file IPA — dSYM không tự lên
+# release). Số lượng target "4" trong kế hoạch là CHƯA XÁC MINH (chưa có
+# archive thật để đếm) — script glob toàn bộ *.dSYM có trong archive và in
+# số lượng thực tế ra log.
+if [ -d "$ARCHIVE_DIR/dSYMs" ]; then
+	DSYM_COUNT="$(find "$ARCHIVE_DIR/dSYMs" -maxdepth 1 -type d -name '*.dSYM' | wc -l | tr -d ' ')"
+	echo "create-ipa.sh: tìm thấy $DSYM_COUNT .dSYM trong archive — đóng gói riêng ra dist/Antigravity-dSYMs.zip (không đưa vào TIPA)."
+	(cd "$ARCHIVE_DIR/dSYMs" && zip -r -9 -D "$ROOT_DIR/dist/Antigravity-dSYMs.zip" . -x "._*" -x ".DS_Store" -x "__MACOSX")
+else
+	echo "create-ipa.sh: không có thư mục dSYMs trong archive — bỏ qua gói dSYM."
+fi

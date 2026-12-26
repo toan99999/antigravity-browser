@@ -51,7 +51,7 @@ final class WebsiteModePolicy {
         
         let enablesDesktopMode = !isDesktop
         let desktopURL = enablesDesktopMode ? desktopURL(from: url) : nil
-        let desktopHost = desktopURL.flatMap(DomainMatcher.host)
+        let desktopHost = desktopURL.flatMap { DomainMatcher.host(from: $0) }
         var tabOverrides = desktopOverridesByTab[tabID] ?? [:]
         
         for relatedHost in relatedOverrideHosts(
@@ -78,6 +78,14 @@ final class WebsiteModePolicy {
     
     func clearOverrides(for tabID: UUID) {
         desktopOverridesByTab.removeValue(forKey: tabID)
+    }
+    
+    func takeOverrides(for tabID: UUID) -> [String: Bool]? {
+        return desktopOverridesByTab.removeValue(forKey: tabID)
+    }
+    
+    func restoreOverrides(_ overrides: [String: Bool]?, for tabID: UUID) {
+        desktopOverridesByTab[tabID] = overrides
     }
     
     private func storedMode(for url: String) -> Bool {

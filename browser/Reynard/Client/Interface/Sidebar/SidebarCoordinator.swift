@@ -12,12 +12,10 @@ protocol SidebarContentController: AnyObject {
     var sidebarContentChrome: BrowserChrome { get }
     var sidebarContentLayout: BrowserLayout { get }
     var sidebarContentIsPrivate: Bool { get }
-    var isCompactPadLayout: Bool { get }
-    var isSidebarOverlayLayout: Bool { get }
     
     func updateBrowserLayout(animated: Bool, duration: TimeInterval)
     func updateBrowserLayoutIfNeeded(animated: Bool, duration: TimeInterval)
-    func openExternalURL(_ url: URL)
+    func openExternalInput(_ input: String)
     func notifyScreenOrientationChanged(to interfaceOrientation: UIInterfaceOrientation)
     func sidebarDidEndEditing()
 }
@@ -104,7 +102,7 @@ final class SidebarCoordinator {
             return
         }
         
-        let shouldOverrideSidebarSizeClass = !(contentBrowser?.isCompactPadLayout ?? UIApplication.shared.isOneThirdSplitScreenOrSmaller)
+        let shouldOverrideSidebarSizeClass = !BrowserLayout.isCompactPadLayout(in: host.sidebarHostViewController.view)
         guard overridesSidebarSizeClass != shouldOverrideSidebarSizeClass else {
             return
         }
@@ -194,8 +192,8 @@ final class SidebarCoordinator {
         contentBrowser?.updateBrowserLayout(animated: animated, duration: duration)
     }
     
-    func openExternalURL(_ url: URL) {
-        contentBrowser?.openExternalURL(url)
+    func openExternalInput(_ input: String) {
+        contentBrowser?.openExternalInput(input)
     }
     
     func notifyScreenOrientationChanged(to interfaceOrientation: UIInterfaceOrientation) {

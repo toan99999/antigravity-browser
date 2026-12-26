@@ -229,14 +229,12 @@ final class HistoryViewController: UIViewController, UITableViewDataSource, UITa
     @objc private func showClearHistory() {
         searchBar.resignFirstResponder()
         
-        let browserViewController = LibrarySharedUtils.resolvedBrowserViewController(from: self)
-        let viewController = ClearHistoryViewController(tabCount: browserViewController?.tabManager.regularTabs.count ?? 0) { [weak browserViewController] startDate, shouldCloseTabs in
+        let tabCount = BrowserWindowManager.shared.browsers.reduce(0) { $0 + $1.tabManager.regularTabs.count }
+        let viewController = ClearHistoryViewController(tabCount: tabCount) { startDate, shouldCloseTabs in
             HistoryStore.shared.clearVisits(since: startDate)
             
             if shouldCloseTabs {
-                browserViewController?.tabManager.removeAllTabs(mode: .regular)
-                browserViewController?.tabManager.removeAllTabs(mode: .private)
-                browserViewController?.tabManager.createTab(selecting: true, mode: .regular)
+                BrowserWindowManager.shared.removeAllTabs()
             }
         }
         let navigationController = UINavigationController(rootViewController: viewController)
@@ -574,7 +572,7 @@ final class HistoryViewController: UIViewController, UITableViewDataSource, UITa
             return nil
         }
         
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             let copy = UIAction(
                 title: NSLocalizedString("Copy", comment: ""),
                 image: UIImage(named: "reynard.document.on.document")

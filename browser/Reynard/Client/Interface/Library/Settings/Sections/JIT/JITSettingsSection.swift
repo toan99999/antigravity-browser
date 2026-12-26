@@ -119,11 +119,11 @@ final class JITSettingsSection: NSObject {
     @objc private func jitSwitchChanged(_ sender: UISwitch) {
         Prefs.JITSettings.isJITEnabled = sender.isOn
         guard sender.isOn else {
-            showRestartAlert()
+            applySettings()
             return
         }
         guard !DDIManager.shared.hasRequiredDDIFiles() else {
-            showRestartAlert()
+            applySettings()
             return
         }
         
@@ -151,6 +151,8 @@ final class JITSettingsSection: NSObject {
     }
     
     func savePairingFile(from url: URL) {
+        let window = settingsController?.view.window
+        
         backgroundQueue.async { [weak self] in
             guard let self else {
                 return
@@ -164,7 +166,7 @@ final class JITSettingsSection: NSObject {
                 }
             } catch {
                 DispatchQueue.main.async {
-                    AlertPresenter.show(title: NSLocalizedString("Import Failed", comment: ""), message: error.localizedDescription)
+                    AlertPresenter.show(title: NSLocalizedString("Import Failed", comment: ""), message: error.localizedDescription, in: window)
                 }
             }
         }
@@ -225,13 +227,13 @@ final class JITSettingsSection: NSObject {
                 switch result {
                 case .success:
                     SettingsViewUtils.dismissPresentedAlert(alert, from: settingsController) {
-                        self.showRestartAlert()
+                        self.applySettings()
                     }
                 case .failure(let error):
                     Prefs.JITSettings.isJITEnabled = false
                     sender.setOn(false, animated: true)
                     SettingsViewUtils.dismissPresentedAlert(alert, from: settingsController) {
-                        AlertPresenter.show(title: NSLocalizedString("Download Failed", comment: ""), message: error.localizedDescription)
+                        AlertPresenter.show(title: NSLocalizedString("Download Failed", comment: ""), message: error.localizedDescription, in: settingsController.view.window)
                     }
                 }
             }
@@ -250,19 +252,10 @@ final class JITSettingsSection: NSObject {
         sender.isEnabled = Prefs.JITSettings.hasPairingFile
     }
     
-    private func showRestartAlert() {
-        let alert = UIAlertController(
-            title: NSLocalizedString("Restart Required", comment: ""),
-            message: NSLocalizedString("The app will now close for the JIT setting to take effect.", comment: ""),
-            preferredStyle: .alert
-        )
-        alert.addAction(UIAlertAction(title: NSLocalizedString("OK", comment: ""), style: .default) { _ in
-            UIApplication.shared.perform(#selector(NSXPCConnection.suspend))
-            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) {
-                exit(EXIT_SUCCESS)
-            }
-        })
-        settingsController?.present(alert, animated: true)
+    private func applySettings() {
+        JITController.shared.applySettings()
+        refreshDisplayedState()
+        settingsController?.tableView.reloadData()
     }
     
     private func connectSwitchActions() {

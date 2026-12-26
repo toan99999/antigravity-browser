@@ -1,9 +1,9 @@
 # Antigravity — Reynard fork mở thẳng Antigravity, ẩn toolbar
 
-Gốc: https://github.com/minh-ton/reynard-browser (Reynard 0.21.0, trình duyệt Gecko cho iOS 13+)
+Gốc: https://github.com/minh-ton/reynard-browser (Reynard 0.20.1, trình duyệt Gecko cho iOS 13+)
 Bản này: **Antigravity** — tên app `Antigravity`, Bundle ID `ai.antigravity.browser`, URL scheme `antigravity://`
 
-## Đã đổi gì (20 file sửa + workflow build riêng + keep-alive, giống bản ChatGPT/Claude)
+## Đã đổi gì (16 file sửa + 1 workflow mới, giống bản Muse)
 
 | Chức năng | Cách làm |
 |---|---|
@@ -11,16 +11,16 @@ Bản này: **Antigravity** — tên app `Antigravity`, Bundle ID `ai.antigravit
 | Luôn ẩn thanh công cụ | `BrowserChrome.apply`: ép `topState = .hidden`, `bottomState = .hidden` bất kể presentation/mode. `BrowserViewController.applyPhoneLayout / applyCompactLayout / applyPadLayout`: nội dung web neo vào mép màn hình (safe area) thay vì neo vào toolbar, nên web chiếm toàn màn hình. |
 | Chạm 3 ngón tay hiện/ẩn thanh công cụ | `BrowserChrome.isAddressBarVisible` (mặc định tắt) + cử chỉ chạm 3 ngón tay trong `BrowserViewController`: chạm 3 ngón thì thanh công cụ hiện lên, chạm lại thì ẩn đi; nội dung web tự co lại/tràn ra theo. |
 | Nút ← → khi thanh công cụ hiện | `updateNavigationButtons()`: chỉ khi thanh công cụ đang hiện (`isAddressBarVisible`) thì nút quay lại/tiến mới hoạt động theo lịch sử thật của tab (`canGoBack`/`canGoForward`); khi thanh công cụ ẩn thì cả hai nút đều tắt. Cử chỉ vuốt quay lại vẫn tắt hẳn. |
-| Hộp thoại xin quyền không tự từ chối trong im lặng | `PermissionPromptPresenter.findPresenter()`: khi trang web xin mic/camera mà app chưa tìm được màn hình để hiện hộp thoại (đang mở app hoặc chuyển màn hình), chờ tối đa ~3 giây cho scene lên foreground rồi mới hiện hộp thoại; chỉ từ chối khi hoàn toàn không có màn hình nào. Trước đây code trả về "từ chối" ngay khi `topViewController()` là nil, nên chatgpt.com đã từng bị ghi vào danh sách từ chối lúc 09:17 ngày 2026-11-08 trong bản ChatGPT (cùng lỗi này) dù mặc định là "Hỏi trước khi cho phép". |
-| Giữ phiên chat khi mở lại app | `BrowserViewController.viewDidLoad`: chỉ mở `https://antigravity.google.com` khi tab đang hoàn toàn trống (tab mới, chưa có URL). Trước đây so sánh cứng `tab.url != "https://antigravity.google.com"` còn khớp cả URL conversation đã khôi phục và URL đã chuẩn hóa, nên mỗi lần mở lại app là phiên đang mở bị vứt đi. |
+| Hộp thoại xin quyền không tự từ chối trong im lặng | `PermissionPromptPresenter.findPresenter()`: khi trang web xin mic/camera mà app chưa tìm được màn hình để hiện hộp thoại (đang mở app hoặc chuyển màn hình), chờ tối đa ~3 giây cho scene lên foreground rồi mới hiện hộp thoại; chỉ từ chối khi hoàn toàn không có màn hình nào. Trước đây code trả về "từ chối" ngay khi `topViewController()` là nil, nên antigravity.com bị ghi vào danh sách từ chối lúc 09:17 ngày 2026-11-08 dù mặc định là "Hỏi trước khi cho phép". |
+| Giữ phiên chat khi mở lại app | `BrowserViewController.viewDidLoad`: chỉ mở `https://antigravity.google.com` khi tab đang hoàn toàn trống (tab mới, chưa có URL). Trước đây so sánh cứng `tab.url != "https://antigravity.google.com"` còn khớp cả URL đoạn chat đã khôi phục (`.../c/...`) và URL đã chuẩn hóa (`...com/`), nên mỗi lần mở lại app là đoạn chat đang mở bị vứt đi. |
 | Chia sẻ "Open in Antigravity" hoạt động | `OpenInViewController.browserOpenURL`: mở link chia sẻ bằng `antigravity://open?url=...` thay vì `reynard://open?url=...` (scheme cũ không còn app nào nhận), thông báo lỗi đổi thành "Unable to open Antigravity.". App chính đã xử lý sẵn `antigravity://open?url=` trong `SceneDelegate.resolvedBrowserURL`. |
 | Gọn file .tipa | `tools/release/create-ipa.sh`: nén zip với `-9 -D` (nén tối đa, không ghi các thư mục rỗng — bản cũ có 509 mục thư mục rỗng), giảm ~800 KB. Chỉ đổi vỏ zip, gói app đã ký bên trong không động vào nên chữ ký vẫn nguyên. |
-| Tắt quay lại khi toolbar ẩn | Nút ← → chỉ hoạt động khi thanh công cụ hiện (`isAddressBarVisible`); khi ẩn thì nút tắt. Vuốt quay lại tắt hẳn (`isSwipeEnabled: false`, `interactivePopGestureRecognizer` tắt). |
+| Tắt quay lại | `canGoBack=false`, `backPreviewImage=nil`, tắt vuốt quay lại và `interactivePopGestureRecognizer`, `isToolbarEnabled=false` trong `BrowserViewController`. |
 | Đổi tên / Bundle ID | `APP_DISPLAY_NAME = Antigravity` (`Reynard.xcconfig`); `ai.antigravity.browser`, `.Helper`, `.OpenIn` trong `project.pbxproj`, `Info.plist`, entitlements, `create-ipa.sh`, `OpenInViewController.swift`; scheme `reynard://` → `antigravity://` (`SceneDelegate.swift`, `Info.plist`). |
 | Không tự cập nhật về Reynard | `BrowserUpdates.fetchUpdates()` tắt, file sideload đổi thành `Antigravity.ipa`. |
 | Build cho fork | `.github/workflows/build.yml`: bỏ điều kiện `repository_owner == 'minh-ton'`, tên artifact đổi thành `Antigravity.ipa` / `Antigravity-TrollStore.tipa` / `Antigravity-Jailbroken.ipa`. Thêm `.github/workflows/build-antigravity.yml`: chỉ build bản TrollStore. |
 
-Icon app đã đổi sang logo Antigravity chính thức (chữ A gradient cầu vồng trên nền trắng, bản tối trên nền #111111, bản tint trắng trên đen) trong `Assets.xcassets/AppIcon.appiconset`.
+Icon app đã đổi sang logo Antigravity (đen trên trắng, bản tối trắng trên đen) trong `Assets.xcassets/AppIcon.appiconset`.
 
 ## Cách build ra file .tipa (không build được trên máy Linux này)
 
@@ -44,5 +44,5 @@ Theo README gốc, bản TrollStore dùng cho **iOS 14 – 16.6.1 và 17.0** —
 ## Lưu ý / chưa kiểm chứng
 
 - Code Swift chỉ kiểm tra bằng mắt + cân bằng ngoặc, **chưa biên dịch bằng Xcode** — lỗi biên dịch (nếu có) sẽ hiện ở lần chạy Actions đầu tiên.
-- Ẩn toolbar là ẩn hẳn cả thanh trên + thanh dưới và nút địa chỉ. Muốn quay lại / mở tab mới: chạm 3 ngón để hiện thanh công cụ rồi dùng nút ← → và nút tab.
-- Đăng nhập Antigravity trong app vẫn qua web `antigravity.google.com` như bình thường; Antigravity chỉ là vỏ trình duyệt, không lưu tài khoản riêng. Dashboard này là Remote Control / Remote Agents — cần Google AI Pro (bạn đã có) để dùng Remote Agents trên cloud không cần máy host; nếu không có máy host và không có Pro thì dashboard sẽ trống.
+- Ẩn toolbar là ẩn hẳn cả thanh trên + thanh dưới và nút địa chỉ. Muốn quay lại trang khác / mở tab mới sẽ phải dùng cử chỉ hoặc menu trong web — đây là hệ quả cố ý của yêu cầu "luôn ẩn". Nếu muốn giữ một cách mở tab (ví dụ vuốt hoặc nút nổi), nói mình để thêm.
+- Đăng nhập Antigravity trong app vẫn qua web `antigravity.com` như bình thường; Antigravity chỉ là vỏ trình duyệt, không lưu tài khoản riêng.

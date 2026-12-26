@@ -13,7 +13,9 @@ final class JITController {
     static let shared = JITController()
     
     private let attachQueue = DispatchQueue(label: "com.minh-ton.Reynard.JITController.AttachQueue", qos: .userInitiated)
+    private let attachWorkQueue = DispatchQueue(label: "com.minh-ton.Reynard.JITController.AttachWorkQueue", qos: .userInitiated, attributes: .concurrent)
     private let watchdogQueue = DispatchQueue(label: "com.minh-ton.Reynard.JITController.WatchdogQueue", qos: .userInitiated)
+    private var jitEnabler = JITEnabler()
     private var attachedPIDs: Set<Int32> = []
     private var preflightWatchdogs: [Int32: DispatchWorkItem] = [:]
     private var hasHandledFailure = false
@@ -27,17 +29,6 @@ final class JITController {
     // For TrollStore or jailbroken devices
     private func usePtraceJIT() -> Bool {
         getEntitlementValue("com.apple.private.security.no-sandbox")
-    }
-    
-    func startBackgroundAudioIfNeeded() {
-        guard !usePtraceJIT(),
-              Prefs.JITSettings.isJITEnabled,
-              hasTXMSupport(),
-              !hasHandledFailure else {
-            return
-        }
-        
-        BackgroundAudioManager.shared.start()
     }
     
     func start() {
@@ -54,17 +45,35 @@ final class JITController {
             name: .geckoRuntimeChildProcessDidStart,
             object: nil
         )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleJITDisconnectNotification(_:)),
-            name: .jitEndpointMonitorDidFail,
-            object: nil
-        )
         
         guard usePtraceJIT() || !isDDIMissing() else {
             hasHandledFailure = true
             presentMissingDDIFailureScreen()
             return
+        }
+        
+        prewarmJITEnabler()
+    }
+    
+    func applySettings() {
+        hasHandledFailure = false
+        isJITLessModeActive = false
+        
+        attachQueue.async {
+            self.cancelAllPreflightWatchdogs()
+            self.attachedPIDs.removeAll()
+            self.jitEnabler.detachAllJITSessions()
+            self.jitEnabler = JITEnabler()
+            self.prewarmJITEnabler()
+            KillContentProcesses()
+        }
+    }
+    
+    private func prewarmJITEnabler() {
+        if #available(iOS 17.4, *), !usePtraceJIT(), Prefs.JITSettings.isJITEnabled {
+            let jitEnabler = self.jitEnabler
+            jitEnabler.usesLoopbackVPN = Prefs.DeveloperSettings.jitWithLoopbackVPNEnabled
+            attachWorkQueue.async { jitEnabler.prewarm() }
         }
     }
     
@@ -167,20 +176,29 @@ final class JITController {
             }
             self.attachedPIDs.insert(pid)
             self.schedulePreflightWatchdog(for: pid)
-            self.attachToProcess(pid: pid)
+            let jitEnabler = self.jitEnabler
+            self.attachWorkQueue.async { self.attachToProcess(pid: pid, using: jitEnabler) }
         }
     }
     
-    private func attachToProcess(pid: Int32) {
+    private func attachToProcess(pid: Int32, using jitEnabler: JITEnabler) {
         do {
-            try JITEnabler.shared.enableJIT(forPID: pid, hasTXMSupport: hasTXMSupport())
-            cancelPreflightWatchdog(for: pid)
-            ReportJITStatusForChild(pid, true, newJITRuntimeInfo())
+            try jitEnabler.enableJIT(forPID: pid, hasTXMSupport: hasTXMSupport())
+            attachQueue.sync {
+                cancelPreflightWatchdog(for: pid)
+                ReportJITStatusForChild(pid, !isJITLessModeActive, newJITRuntimeInfo())
+            }
         } catch {
             let nsError = error as NSError
-            cancelPreflightWatchdog(for: pid)
-            ReportJITStatusForChild(pid, false, newJITRuntimeInfo())
-            handleJITFailure(error: nsError)
+            attachQueue.sync {
+                cancelPreflightWatchdog(for: pid)
+                ReportJITStatusForChild(pid, false, newJITRuntimeInfo())
+                
+                guard attachedPIDs.contains(pid) else {
+                    return
+                }
+                handleJITFailure(error: nsError)
+            }
         }
     }
     
@@ -219,12 +237,12 @@ final class JITController {
     }
     
     private func handleJITFailure(error: NSError) {
+        activateJITLessMode()
         DispatchQueue.main.async {
             guard !self.hasHandledFailure else {
                 return
             }
             self.hasHandledFailure = true
-            BackgroundAudioManager.shared.stop()
             self.presentEnablementFailureScreen(
                 error: error,
                 showsErrorDetails: error.code != Int(ETIMEDOUT)
@@ -255,8 +273,10 @@ final class JITController {
         let messageText: String
         if usePtraceJIT() {
             messageText = NSLocalizedString("It's extremely rare that you encounter this issue! Make sure that your TrollStore installation or jailbroken environment is properly configured.\n\nYou may use the browser without JIT temporarily until the next launch by activating JIT-Less Mode.", comment: "Paragraph break intentional")
-        } else {
+        } else if Prefs.DeveloperSettings.jitWithLoopbackVPNEnabled {
             messageText = NSLocalizedString("Please check that your pairing file is valid, your loopback VPN is on, and you're connected to a stable Wi-Fi network.\n\nYou may use the browser without JIT temporarily until the next launch by activating JIT-Less Mode.", comment: "Paragraph break intentional")
+        } else {
+            messageText = NSLocalizedString("Please check that your pairing file is valid. If it wasn't generated with iloader, it might no longer work with Reynard. Generate a new one with iloader, import it in Settings, then enable JIT again.\n\nYou may use the browser without JIT temporarily until the next launch by activating JIT-Less Mode.", comment: "Paragraph break intentional")
         }
         
         let viewController = JITFailureViewController(
@@ -265,10 +285,7 @@ final class JITController {
             showsErrorDetails: showsErrorDetails,
             titleText: NSLocalizedString("Failed to enable JIT", comment: ""),
             messageText: messageText,
-            actionButtonTitle: NSLocalizedString("Activate JIT-Less Mode", comment: ""),
-            onPrimaryAction: { [weak self] in
-                self?.activateJITLessMode()
-            }
+            actionButtonTitle: NSLocalizedString("Activate JIT-Less Mode", comment: "")
         )
         viewController.modalPresentationStyle = .pageSheet
         viewController.modalTransitionStyle = .coverVertical
@@ -328,11 +345,14 @@ final class JITController {
         }
         
         isJITLessModeActive = true
-        BackgroundAudioManager.shared.stop()
+        if hasTXMSupport() {
+            KillContentProcesses()
+        }
+        
         attachQueue.async {
             self.cancelAllPreflightWatchdogs()
             self.attachedPIDs.removeAll()
-            JITEnabler.shared.detachAllJITSessions()
+            self.jitEnabler.detachAllJITSessions()
         }
         
         DispatchQueue.main.async {
@@ -366,25 +386,5 @@ final class JITController {
         }
         
         childProcessDidStart(pid: pidNumber.int32Value, processType: processType)
-    }
-    
-    @objc private func handleJITDisconnectNotification(_ notification: Notification) {
-        guard Prefs.JITSettings.isJITEnabled, !isJITLessModeActive else {
-            return
-        }
-        
-        if let pid = (notification.userInfo?["pid"] as? NSNumber)?.int32Value, pid > 0 {
-            ReportJITStatusForChild(pid, false, newJITRuntimeInfo())
-        }
-        
-        DispatchQueue.main.async {
-            guard !self.hasHandledFailure else {
-                return
-            }
-            
-            self.hasHandledFailure = true
-            BackgroundAudioManager.shared.stop()
-            self.presentEnablementFailureScreen(error: NSError(domain: "Reynard.JIT", code: Int(ETIMEDOUT), userInfo: nil), showsErrorDetails: false)
-        }
     }
 }
