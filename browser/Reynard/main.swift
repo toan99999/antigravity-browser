@@ -74,6 +74,12 @@ private func configureSandboxExtension() {
 }
 
 LocalizationBundle.activate()
+
+// Phase 1A (app parity): one-time migration of startup-related preferences
+// (opening screen → last tab, new tab → app origin). Must run before any
+// BrowserViewController is created, so it lands before createInitialTab.
+Prefs.migrateAppParityPreferencesIfNeeded()
+
 JITController.shared.start()
 
 if #unavailable(iOS 14.0),
@@ -86,6 +92,15 @@ configureSandboxExtension()
 _ = NotificationCenter.default.addObserver(forName: Notification.Name("GeckoView.BuildMenu"), object: nil, queue: .main) { notification in
     guard let builder = notification.object as? UIMenuBuilder else { return }
     ApplicationMenuBuilder.build(with: builder)
+}
+
+_ = NotificationCenter.default.addObserver(forName: UIApplication.didFinishLaunchingNotification, object: nil, queue: .main) { _ in
+    _ = TabManagementStore.shared
+    _ = FaviconStore.shared
+    _ = HistoryStore.shared
+    _ = SitePermissionStore.shared
+    HomepageWallpaper.loadImage()
+    LaunchState.doAfterUIBecomesActive { HomepageRootViewController.preloadFavoriteFavicons() }
 }
 
 GeckoRuntime.main(argc: CommandLine.argc, argv: CommandLine.unsafeArgv)
